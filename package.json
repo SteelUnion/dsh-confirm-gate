@@ -28,7 +28,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/integration.mjs"
+    "test": "node test/integration.mjs && node test/exemptions.mjs"
   },
   "dependencies": {},
   "peerDependencies": {
