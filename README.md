@@ -305,8 +305,52 @@ Change it to switch the whole confirmation vocabulary — `dada`, `go`, `approve
 |---|---|---|
 | `include` | `[]` | Only count tool names matching these (`*` wildcards supported). Empty = count all |
 | `exclude` | `[]` | Exclude matching tool names |
+| `exemptTools` | `[]` | Exact tool names that are never counted (case-sensitive; wins over `include`) |
+| `exemptCommandPrefixes` | `[]` | Command prefixes that are never counted. Only applies to command tools (`pwsh`, `bash`, …) |
 | `resetOnUserMessage` | `true` | Whether a new user message resets the counter |
 | `resetOnConfirm` | `false` | Legacy: whether a bare confirmation counts as a reset point. **Not needed under the current logic** |
+
+### Operation exemptions
+
+Some read-only work is not recognised by the built-in whitelist — `git status`, `git diff`,
+or a custom read-only tool of your own. Rather than loosen the budget for everything, exempt
+just those operations:
+
+```yaml
+- id: confirm-gate
+  name: dsh-confirm-gate
+  config:
+    freeLimit: 10
+    hardLimit: 15
+    exemptTools:
+      - my-readonly-tool        # exact tool name, case-sensitive
+    exemptCommandPrefixes:
+      - git status
+      - git log
+      - git diff
+```
+
+- **`exemptTools`** matches the tool name **exactly** (case-sensitive). An exempt tool is
+  treated as non-persistent: no count, no reminder, no `hardLimit` check. It wins over `include`.
+- **`exemptCommandPrefixes`** applies **only to command tools** (`pwsh`, `bash`, `terminal`, `exec`, …)
+  and only when `exec.arguments.command` is a string. The command is trimmed and must start with
+  a configured prefix, followed by the end of the command or whitespace. In addition, the
+  **whole command must be free of command separators, execution, redirection and sub-expression
+  tokens**: `;` `|` `&`, line breaks, `>` `<`, backtick, `$(`, parentheses and braces. If any of
+  them appears anywhere in the command (even inside quotes), the call is **not** exempt and is
+  counted normally. Matching is case-insensitive. So `git` matches `git status` and `git`, but
+  **not** `gitk`, `git-foo`, `git_status`, `git status; Remove-Item x`,
+  `git status && Remove-Item x` or `git status > out.txt`.
+- Both fields must be arrays of strings. Every entry is trimmed, must be non-empty, must not
+  contain line breaks, and duplicates are removed. Anything else throws at load time.
+- **Exemptions only affect whether an operation is counted.** They do not bypass any other gate:
+  sandbox/permission checks, approval prompts, and the WeChat mid-turn interactive block all
+  still apply. Non-exempt operations keep counting against the same `hardLimit`.
+- Exempt calls do not reset the counter or consume budget; they are simply invisible to it.
+- **Limitation**: matching is textual, not a parser. A command containing any of the tokens above
+  is conservatively counted, even when the token is inside quotes or is just an argument (for
+  example `git log --grep="a|b"`). Over-counting is preferred to letting a chained write slip
+  through.
 
 ### About `resetOnConfirm`
 
@@ -326,6 +370,8 @@ It is now **released for the whole turn when the word appears**. `resetOnConfirm
         hardLimit: 3
         confirmWord: approved
         warningText: Stop. No writes without approval — report first.
+        exemptTools: [my-readonly-tool]
+        exemptCommandPrefixes: ['git status', 'git log']
 ```
 
 ---
@@ -349,11 +395,15 @@ The test: **after the action completes, has the outside world changed?**
 
 **Unknown tools default to non-persistent** (not blocked). To invert that, constrain the scope with `include`.
 
+`exemptTools` / `exemptCommandPrefixes` remove an operation from counting before these rules are
+applied — see [Operation exemptions](#operation-exemptions).
+
 ### 4.2 Command tools are judged by **command content**
 
 `pwsh` / `bash` are no longer counted unconditionally — the plugin inspects **whether the command itself is read-only**.
 
 If `exec.arguments.command` falls within the read-only whitelist → not counted; otherwise counted.
+`exemptCommandPrefixes` is checked before this whitelist — see [Operation exemptions](#operation-exemptions).
 
 | Command | Counted? |
 |---|---|

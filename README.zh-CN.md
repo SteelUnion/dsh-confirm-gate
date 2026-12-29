@@ -292,8 +292,36 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:SteelUnion/dsh-confi
 |---|---|---|
 | `include` | `[]` | 只统计匹配的工具名（支持 `*` 通配）。空=全统计 |
 | `exclude` | `[]` | 排除匹配的工具名 |
+| `exemptTools` | `[]` | 永不计数的工具名（精确匹配、大小写敏感；优先于 `include`） |
+| `exemptCommandPrefixes` | `[]` | 永不计数的命令前缀，仅对命令类工具生效（`pwsh`、`bash` 等） |
 | `resetOnUserMessage` | `true` | 收到新的用户消息是否重置计数 |
 | `resetOnConfirm` | `false` | 兼容旧行为：是否把「仅一句确认」当作新一轮重置点。**新逻辑下无需开启** |
+
+### 操作豁免
+
+有些只读操作不在内置白名单里 —— 比如 `git status`、`git diff`，或你自己接的只读工具。
+不想为此放宽整体额度，可以只豁免这些操作：
+
+```yaml
+- id: confirm-gate
+  name: dsh-confirm-gate
+  config:
+    freeLimit: 10
+    hardLimit: 15
+    exemptTools:
+      - my-readonly-tool        # 工具名精确匹配，大小写敏感
+    exemptCommandPrefixes:
+      - git status
+      - git log
+      - git diff
+```
+
+- **`exemptTools`** 按工具名**精确匹配**（大小写敏感）。命中的工具按非持久化处理：不计数、不提醒、不触发 `hardLimit`，且优先于 `include`。
+- **`exemptCommandPrefixes`** 只作用于**命令类工具**（`pwsh`、`bash`、`terminal`、`exec` 等），且要求 `exec.arguments.command` 是字符串。命令先 trim，必须以某个前缀开头，且前缀后紧跟结尾或空白。此外，**整条命令不得包含命令分隔、执行、重定向或子表达式片段**：`;` `|` `&`、换行、`>` `<`、反引号、`$(`、圆括号和花括号。只要出现任意一个（即使在引号内），就不豁免、按持久化正常计数。匹配大小写不敏感。所以 `git` 能匹配 `git status`、`git`，但**不会**匹配 `gitk`、`git-foo`、`git_status`、`git status; Remove-Item x`、`git status && Remove-Item x`、`git status > out.txt`。
+- 两个字段都必须是字符串数组。每项 trim 后非空、不含换行；重复项会被去掉。任何不合规都会在加载时抛错。
+- **豁免只影响「是否计入持久化操作」**，不绕过任何其他门禁：沙盒/权限检查、审批通道、微信通道的中途交互拦截都照常生效。非豁免操作仍受同一个 `hardLimit` 约束。
+- 豁免调用不会重置计数，也不消耗额度，对计数器完全不可见。
+- **限制**：匹配是文本比对，不是解析器。命令里只要出现上述任一字符/片段，即使位于引号内或只是普通参数（例如 `git log --grep="a|b"`），也会保守地计数。这是有意的：宁可多计，也不让链式写操作漏过。
 
 ### 关于 `resetOnConfirm`
 
@@ -313,6 +341,8 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:SteelUnion/dsh-confi
         hardLimit: 3
         confirmWord: 批准
         warningText: 停。无批准不得动写操作，先汇报。
+        exemptTools: [my-readonly-tool]
+        exemptCommandPrefixes: ['git status', 'git log']
 ```
 
 ---
@@ -336,11 +366,14 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add github:SteelUnion/dsh-confi
 
 **未知工具默认判为非持久化**（不拦）。想反过来，用 `include` 限定范围。
 
+`exemptTools` / `exemptCommandPrefixes` 会在这些规则之前把操作移出计数 —— 见[操作豁免](#操作豁免)。
+
 ### 4.2 命令类工具按**命令内容**判定
 
 `pwsh` / `bash` 这类工具不再一律计数，而是看**命令本身是不是只读**。
 
 `exec.arguments.command` 落在只读白名单里 → 不计数；否则计数。
+`exemptCommandPrefixes` 会先于这个白名单检查 —— 见[操作豁免](#操作豁免)。
 
 | 命令 | 算不算 |
 |---|---|
